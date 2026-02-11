@@ -1,0 +1,20 @@
+{
+  "score": 0.9949978166666666,
+  "row": {
+    "lr": "5e-5",
+    "r": "8",
+    "epochs": "4",
+    "max_length": "256",
+    "train_n": "400",
+    "val_n": 20,
+    "eval_n": 10,
+    "out_dir": "sweeps/lr5e-5_r8_e4_ml256_tn400",
+    "train_seconds": 1472.02,
+    "eval_seconds": 60.61,
+    "lora_json_parse_rate": 1.0,
+    "lora_risk_level_acc": 1.0,
+    "lora_missing_recall": 1.0,
+    "lora_avg_latency_ms": 3001.31,
+    "score": 0.994998
+  }
+}

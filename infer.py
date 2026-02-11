@@ -1,20 +1,58 @@
-import os, json, torch
+# infer.py (clean)
+import os
+import re
+import json
+import torch
 from transformers import AutoTokenizer, AutoModelForCausalLM
 from peft import PeftModel
 
 BASE_MODEL = "Qwen/Qwen1.5-1.8B-Chat"
-ADAPTER = os.environ.get("ADAPTER", "outputs/qwen15_lora_adapter")
+ADAPTER = os.environ.get("ADAPTER", "outputs/qwen15_lora_adapter_cpu")
 
-SYSTEM = "你是助手。你必须只输出严格JSON，禁止输出任何多余文本。"
+SYSTEM = "你是助手。你必须只输出严格JSON，且输出必须以'{'开头，以'}'结尾。禁止输出任何多余文本。"
+
+def extract_json_by_schema(text: str) -> str:
+    """
+    从模型输出中提取最可能的 JSON：
+    - 逐行扫描，优先找以 { 开头的行
+    - 若存在多行 JSON（pretty print），则从最后一个 '{' 开始尝试解析到最后一个 '}'（回退策略）
+    - 通过关键字段判定（"task" / "risk_level" 等）
+    """
+    # 1) 逐行：优先找“看起来像 JSON 的行”
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    candidates = [ln for ln in lines if ln.startswith("{") and ln.endswith("}")]
+    for cand in reversed(candidates):
+        try:
+            obj = json.loads(cand)
+            if isinstance(obj, dict) and ("task" in obj) and ("risk_level" in obj or "slots" in obj):
+                return cand
+        except Exception:
+            pass
+
+    # 2) 回退：从后往前找 '{'，尝试截取到最后一个 '}'
+    last_rbrace = text.rfind("}")
+    if last_rbrace == -1:
+        raise ValueError("No '}' found in output")
+    for i in range(len(text) - 1, -1, -1):
+        if text[i] == "{":
+            snippet = text[i:last_rbrace + 1].strip()
+            try:
+                obj = json.loads(snippet)
+                if isinstance(obj, dict) and ("task" in obj):
+                    return snippet
+            except Exception:
+                continue
+
+    raise ValueError("No valid JSON found in output")
 
 def main():
     tok = AutoTokenizer.from_pretrained(BASE_MODEL, use_fast=True, trust_remote_code=True)
+    if tok.pad_token is None:
+        tok.pad_token = tok.eos_token
 
     base = AutoModelForCausalLM.from_pretrained(
         BASE_MODEL,
-        load_in_4bit=True,
-        device_map="auto",
-        torch_dtype=torch.float16,
+        torch_dtype=torch.float32,   # 先不管 warning，能跑就行
         trust_remote_code=True,
     )
 
@@ -30,35 +68,29 @@ def main():
     )
 
     messages = [
-        {"role":"system","content":SYSTEM},
-        {"role":"user","content":user},
+        {"role": "system", "content": SYSTEM},
+        {"role": "user", "content": user},
     ]
 
     prompt = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-    inputs = tok(prompt, return_tensors="pt").to(model.device)
+    inputs = tok(prompt, return_tensors="pt")
 
     with torch.no_grad():
         out = model.generate(
             **inputs,
             max_new_tokens=256,
-            do_sample=False,
-            temperature=0.0,
+            do_sample=False,  # 关闭采样时，不要再传 temperature/top_p
         )
 
-    text = tok.decode(out[0], skip_special_tokens=True)
+    decoded = tok.decode(out[0], skip_special_tokens=True)
 
-    # 简单取最后一段（demo用）
-    ans = text.split(user)[-1].strip()
-    print("=== RAW ===")
-    print(ans)
+    json_str = extract_json_by_schema(decoded)
+    print("=== RAW JSON ===")
+    print(json_str)
 
-    # 尝试解析JSON（看训练是否把格式学稳）
-    try:
-        j = json.loads(ans)
-        print("\n=== JSON OK ===")
-        print(j)
-    except Exception as e:
-        print("\n=== JSON FAIL ===", e)
+    obj = json.loads(json_str)
+    print("\n=== JSON OK ===")
+    print(obj)
 
 if __name__ == "__main__":
     main()

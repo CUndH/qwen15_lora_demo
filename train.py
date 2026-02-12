@@ -12,6 +12,8 @@ from transformers.trainer_callback import EarlyStoppingCallback
 from peft import LoraConfig, get_peft_model
 from trl import SFTTrainer, SFTConfig
 
+from data_gen import make_case_hard
+
 BASE_MODEL = os.environ.get("BASE_MODEL", "Qwen/Qwen1.5-1.8B-Chat")
 
 # hyperparams from env
@@ -48,6 +50,8 @@ LEVEL_ORDER = ["low", "medium", "high"]
 
 
 def pick_device() -> str:
+    if torch.cuda.is_available():
+        return "cuda"
     if torch.backends.mps.is_available():
         return "mps"
     return "cpu"
@@ -107,9 +111,31 @@ def make_case() -> Dict[str, Any]:
     return {"system": SYSTEM, "user": user, "assistant": json.dumps(target, ensure_ascii=False)}
 
 
-def build_dataset(n: int, seed: int) -> Dataset:
+# def build_dataset(n: int, seed: int) -> Dataset:
+#     random.seed(seed)
+#     rows = [make_case() for _ in range(n)]
+#     return Dataset.from_list(rows)
+def build_dataset(n: int, seed: int):
     random.seed(seed)
-    rows = [make_case() for _ in range(n)]
+    rows = []
+    for _ in range(n):
+        case = make_case_hard(SYSTEM)
+        # assistant 目标：更像生产，risk_level != low 时 reasons 不许为空（让模型学会填）
+        y = case["y"]
+        assistant = json.dumps({
+            "task": "risk_verify",
+            "risk_level": y["risk_level"],
+            "risk_reasons": y["risk_reasons"] if y["risk_level"] != "low" else [],
+            "slots": case["slots"],
+            "missing_slots": y["missing_slots"],
+            "confidence": 0.8,
+        }, ensure_ascii=False)
+
+        rows.append({
+            "system": SYSTEM,
+            "user": case["user"],
+            "assistant": assistant,
+        })
     return Dataset.from_list(rows)
 
 
@@ -143,7 +169,8 @@ def main():
 
     base = AutoModelForCausalLM.from_pretrained(
         BASE_MODEL,
-        torch_dtype=torch.float32,
+        # torch_dtype=torch.float32,
+        torch_dtype=torch.bfloat16,     # 独显用这个
         trust_remote_code=True,
     )
     base = base.to(device)
@@ -167,8 +194,10 @@ def main():
         output_dir=OUT_DIR,
         num_train_epochs=EPOCHS,
         per_device_train_batch_size=1,
-        per_device_eval_batch_size=1,
-        gradient_accumulation_steps=4,
+        # per_device_eval_batch_size=1,
+        # gradient_accumulation_steps=4,
+        per_device_eval_batch_size=4,  # 独显用这个
+        gradient_accumulation_steps=2,  # 独显用这个
         learning_rate=LR,
 
         logging_steps=10,
@@ -186,7 +215,8 @@ def main():
         max_length=MAX_LENGTH,
         dataloader_num_workers=0,
         report_to=[],
-        bf16=False,
+        # bf16=False,
+        bf16=True,  # 独显用这个
         fp16=False,
     )
 

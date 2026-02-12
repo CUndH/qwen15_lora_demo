@@ -6,6 +6,9 @@ import time
 import itertools
 import subprocess
 from pathlib import Path
+import sys
+
+PYTHON = sys.executable
 
 BASE_MODEL = os.environ.get("BASE_MODEL", "Qwen/Qwen1.5-1.8B-Chat")
 
@@ -75,7 +78,7 @@ def main():
             "lr", "r", "epochs", "max_length", "train_n", "val_n", "eval_n",
             "out_dir", "train_seconds", "eval_seconds",
             "lora_json_parse_rate", "lora_risk_level_acc", "lora_missing_recall", "lora_avg_latency_ms",
-            "score",
+            "score", "lora_schema_valid_rate", "lora_macro_f1", "lora_slot_f1"
         ])
         if write_header:
             w.writeheader()
@@ -112,7 +115,7 @@ def main():
             print("OUT_DIR:", out_dir)
 
             # 1) train
-            train_dt = run_cmd(["python3", "train.py"], env)
+            train_dt = run_cmd([PYTHON, "train.py"], env)
 
             # 2) eval: ✅ 每组只测 lora（base 不变，没必要每次都测）
             env_eval = env.copy()
@@ -123,7 +126,7 @@ def main():
             env_eval["EVAL_OUT"] = eval_json_path
             env_eval["MAX_NEW_TOKENS"] = env_eval.get("MAX_NEW_TOKENS", "128")
 
-            eval_dt = run_cmd(["python3", "eval.py"], env_eval)
+            eval_dt = run_cmd([PYTHON, "eval.py"], env_eval)
 
             _base, lora = load_eval_json(eval_json_path)
             if not lora:
@@ -145,6 +148,9 @@ def main():
                 "lora_risk_level_acc": lora["risk_level_acc"],
                 "lora_missing_recall": lora["missing_recall"],
                 "lora_avg_latency_ms": lora["avg_latency_ms"],
+                "lora_schema_valid_rate": lora["schema_valid_rate"],
+                "lora_macro_f1": lora["macro_f1"],
+                "lora_slot_f1": lora["slot_f1"],
                 "score": round(s, 6),
             }
             w.writerow(row)
